@@ -40,17 +40,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(item("Call \(name)", #selector(callDog)))
         menu.addItem(item("Zoomies!", #selector(zoomies)))
         menu.addItem(item("Nap Time", #selector(nap)))
+        menu.addItem(item(world.focusActive ? "Put the Focus Timer Away" : "Focus Timer", #selector(toggleFocus)))
         menu.addItem(.separator())
 
         menu.addItem(submenu("Coat", Coat.allCases.map { ($0.title, $0.rawValue, $0 == cfg.coat) }, #selector(setCoat(_:))))
         menu.addItem(submenu("Outfit", Outfit.allCases.map { ($0.title, $0.rawValue, $0 == cfg.outfit) }, #selector(setOutfit(_:))))
         menu.addItem(submenu("Size", DogSize.allCases.map { ($0.title, $0.rawValue, $0 == cfg.size) }, #selector(setSize(_:))))
+        menu.addItem(submenu("Timer Style", TimerStyle.allCases.map { ($0.title, $0.rawValue, $0 == cfg.timerStyle) }, #selector(setTimerStyle(_:))))
         menu.addItem(submenu("Mischief", Mischief.allCases.map { ($0.title, $0.rawValue, $0 == cfg.mischief) }, #selector(setMischief(_:))))
         menu.addItem(.separator())
 
         menu.addItem(item("Sounds", #selector(toggleSounds), on: cfg.sounds))
         menu.addItem(item("Paw Prints", #selector(togglePawPrints), on: cfg.pawPrints))
         menu.addItem(item("Bring Gifts", #selector(toggleGifts), on: cfg.gifts))
+        menu.addItem(item("Eyesight Reminders", #selector(toggleEyesight), on: cfg.eyesight))
         let steal = item("Steal the Cursor", #selector(toggleSteal), on: cfg.stealCursor && cfg.mischief != .angel)
         if cfg.mischief == .angel { steal.action = nil }
         menu.addItem(steal)
@@ -97,9 +100,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc func callDog() { world.callDog() }
     @objc func zoomies() { world.startZoomies() }
     @objc func nap() { world.startNap() }
+    @objc func toggleFocus() { world.toggleFocusTimer() }
 
     @objc func setCoat(_ sender: NSMenuItem) {
         if let v = sender.representedObject as? String, let c = Coat(rawValue: v) { cfg.coat = c }
+    }
+
+    @objc func toggleEyesight() {
+        cfg.eyesight.toggle()
+        world.eyesightToggled()
+    }
+
+    @objc func setTimerStyle(_ sender: NSMenuItem) {
+        if let v = sender.representedObject as? String, let t = TimerStyle(rawValue: v) {
+            cfg.timerStyle = t
+            world.focus?.redraw()
+        }
     }
 
     @objc func setOutfit(_ sender: NSMenuItem) {

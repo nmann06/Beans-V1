@@ -50,10 +50,18 @@ enum Mode: String, CaseIterable {
     case bellyUp = "is getting belly rubs"
     case held = "is being held"
     case shake = "is shaking it off"
+    case timerGo = "is fetching your focus timer"
+    case timerBring = "is bringing your focus timer"
+    case timerPress = "is minding the timer"
+    case timerCheer = "is celebrating"
+    case timerRest = "is lying on your timer"
+    case timerFlee = "is hiding from the bomb"
+
+    static let timerModes: [Mode] = [.timerGo, .timerBring, .timerPress, .timerCheer, .timerFlee]
 }
 
 struct Particle {
-    enum Kind { case dirt, heart, zed, dust, crumb, sniff, sparkle }
+    enum Kind { case dirt, heart, zed, dust, crumb, sniff, sparkle, fire, smoke, flash }
     var kind: Kind
     var pos: CGPoint
     var vel: CGPoint
@@ -65,7 +73,7 @@ struct Particle {
 }
 
 struct Decal {
-    enum Kind { case paw, hole }
+    enum Kind { case paw, hole, scorch }
     var kind: Kind
     var pos: CGPoint
     var facing: CGFloat
@@ -123,6 +131,7 @@ final class DogState {
     var item: MouthItem = .none
     var gift: GiftPanel?
     var giftSide: CGFloat = 1
+    var focusCarry: FocusTimerPanel?
     var lastMode: Mode = .idle
 }
 
@@ -172,6 +181,12 @@ final class World {
     var ball: Ball?
     var treats: [Treat] = []
     var gifts: [GiftPanel] = []
+    var focus: FocusTimerPanel?
+    var focusWanted = false
+    var eyesightDue = false
+    var eyesightFetching = false
+    var lastEyesightSlot = -1
+    weak var eyesightNote: GiftPanel?
     var bubble: Bubble?
     var mouse = CGPoint.zero
     var interaction = Interaction.none
@@ -225,6 +240,7 @@ final class World {
         view.frame = CGRect(origin: .zero, size: screenFrame.size)
         let v = screen.visibleFrame
         area = CGRect(x: v.minX - screenFrame.minX, y: v.minY - screenFrame.minY, width: v.width, height: v.height)
+        if let p = focus, dog.focusCarry == nil { p.setFrameOrigin(clampFocusOrigin(p.frame.origin)) }
         view.needsDisplay = true
     }
 
@@ -272,6 +288,8 @@ final class World {
         let m = NSEvent.mouseLocation
         mouse = CGPoint(x: m.x - screenFrame.minX, y: m.y - screenFrame.minY)
 
+        focus?.advance(dt)
+        if frameCount % 30 == 0 { checkEyesight() }
         updateDog(dt)
         updateBody(dt)
         updateBall(dt)
@@ -325,12 +343,31 @@ final class World {
             Sounds.shared.play("yip", volume: 0.2)
         case .eat:
             Sounds.shared.play("crunch", volume: 0.35)
+        case .timerFlee:
+            // as far from the bomb as it can get
+            let boxX = (focus.map { $0.frame.midX } ?? screenFrame.midX) - screenFrame.minX
+            let x = boxX > area.midX ? area.minX + area.width * 0.1 : area.maxX - area.width * 0.1
+            dog.target = clampSpot(CGPoint(x: x, y: area.minY + area.height * rndf(0.35, 0.6)))
+            say(["uh oh!!", "nope!", "RUN"].randomElement()!, 1.6)
+            Sounds.shared.play("whine", volume: 0.25)
+        case .timerGo:
+            // run off the edge nearest where the box goes, then drag it in from there
+            let o = focusTargetOrigin()
+            let midX = o.x - screenFrame.minX + FocusTimerPanel.boxRect.midX
+            dog.giftSide = midX > area.midX ? 1 : -1
+            let spot = dogSpot(forFocusOrigin: o, facing: dog.giftSide)
+            dog.target = CGPoint(x: dog.giftSide > 0 ? screenFrame.width + 60 * s : -60 * s, y: spot.y)
         default:
             break
         }
     }
 
     func next() {
+        // during a focus session, the timer is the place to be
+        if let p = focus, p.isRunning {
+            setMode(.timerRest)
+            return
+        }
         if canMischief() {
             if cfg.stealCursor && cfg.mischief != .angel && clock >= nextStealAt {
                 scheduleSteal()
@@ -367,7 +404,9 @@ final class World {
         }
     }
 
-    func canMischief() -> Bool { interaction.isNone && ball == nil && treats.isEmpty && clock > 20 }
+    func canMischief() -> Bool {
+        interaction.isNone && ball == nil && treats.isEmpty && clock > 20 && !(focus?.isRunning ?? false)
+    }
 
     func boldness() -> Double { min(1, clock / 1500) }
 
@@ -436,9 +475,13 @@ final class World {
         dog.item = .none
         if let g = dog.gift { keepOnScreen(g) }
         dog.gift = nil
+        if let p = dog.focusCarry {
+            p.setFrame(CGRect(origin: clampFocusOrigin(p.frame.origin), size: p.frame.size), display: true, animate: true)
+        }
+        dog.focusCarry = nil
     }
 
-    func keepOnScreen(_ g: GiftPanel) {
+    func keepOnScreen(_ g: NSWindow) {
         guard let v = NSScreen.screens.first?.visibleFrame else { return }
         var f = g.frame
         f.origin.x = min(max(f.minX, v.minX - 10), v.maxX - f.width + 10)
@@ -455,8 +498,28 @@ final class World {
         d.blink -= dt
         if d.blink < -0.13 { d.blink = rnd(2, 5.5) }
 
+        // the focus timer comes first: fetching it, and pressing its hour button on time
+        if ![.held, .enter, .eat].contains(d.mode) && !Mode.timerModes.contains(d.mode) {
+            if focusWanted && focus == nil {
+                releaseCarried()
+                setMode(.timerGo)
+            } else if let p = focus, p.needsPress || p.secondsToNextHour < 25 {
+                releaseCarried()
+                setMode(.timerPress)
+            } else if let p = focus, p.isRunning, cfg.timerStyle == .bomb, p.remaining <= 7 {
+                releaseCarried()
+                setMode(.timerFlee)
+            } else if eyesightDue && d.mode != .giftGo && d.mode != .giftBring {
+                eyesightDue = false
+                eyesightNote?.dismiss()        // the last one, if it's still up
+                releaseCarried()
+                eyesightFetching = true
+                setMode(.giftGo)
+            }
+        }
+
         // food and toys beat everything except being held
-        if d.mode != .held && d.mode != .eat && d.mode != .enter {
+        if d.mode != .held && d.mode != .eat && d.mode != .enter && !Mode.timerModes.contains(d.mode) {
             if treats.contains(where: { $0.landed }) && d.mode != .treatGo {
                 releaseCarried()
                 setMode(.treatGo)
@@ -560,9 +623,10 @@ final class World {
             d.pos.y += sin(CGFloat(d.t) * 18) * 0.3    // tugging
             if d.gift != nil { attachGift() }
             if arrived || d.t > 22 || d.gift == nil {
+                let eyes = d.gift != nil && d.gift === eyesightNote
                 if let g = d.gift { keepOnScreen(g) }
                 d.gift = nil
-                say(["for you!", "a present!", "here!", "look!"].randomElement()!)
+                say(eyes ? "look far away!" : ["for you!", "a present!", "here!", "look!"].randomElement()!)
                 Sounds.shared.play("bark", volume: 0.25)
                 setMode(.sit, dur: 2.5)
             }
@@ -673,6 +737,112 @@ final class World {
                 }
             }
             if d.t > d.dur { next() }
+
+        case .timerGo:
+            if move(to: d.target, speed: 260, dt: dt, arrive: 12) || d.t > 12 {
+                startCarryingFocus()
+            }
+
+        case .timerBring:
+            guard let p = d.focusCarry else {
+                setMode(.sit, dur: 2)      // the owner took it off us
+                break
+            }
+            let arrived = move(to: d.target, speed: 95, dt: dt, backwards: true, arrive: 3)
+            attachFocus()
+            if arrived || d.t > 25 {
+                let o = focusTargetOrigin()
+                p.setFrame(CGRect(origin: o, size: p.frame.size), display: true, animate: !arrived)
+                d.focusCarry = nil
+                say(p.timerState == .idle ? "turn the knob!" : "here!", 2.2)
+                Sounds.shared.play("bark", volume: 0.25)
+                setMode(.sit, dur: 3)
+            }
+
+        case .timerPress:
+            guard let p = focus else { next(); break }
+            let (spot, f) = pressSpot(p)
+            switch d.step {
+            case 0:
+                if move(to: spot, speed: 280, dt: dt, arrive: 4) {
+                    d.step = 1
+                    d.t = 0
+                }
+            case 1:
+                // stand by the button and wait for the hour to roll over
+                brake(dt)
+                d.facing = f
+                if d.pos.dist(spot) > 12 {
+                    d.step = 0      // the box was moved
+                } else if p.needsPress {
+                    d.step = 2
+                    d.t = 0
+                } else if !(p.secondsToNextHour < 35) || d.t > 60 {
+                    next()          // paused, or changed
+                }
+            default:
+                // nose-push: in, click, back out
+                d.facing = f
+                d.vel = .zero
+                let push = sin(.pi * CGFloat(min(1, d.t / 0.32))) * 9
+                d.pos = spot + CGPoint(x: f * push, y: 0)
+                if d.step == 2 && d.t >= 0.14 {
+                    d.step = 3
+                    p.pressHour()
+                }
+                if d.t >= 0.32 {
+                    say(p.shownHours == 0 ? "last hour!" : "one hour down!")
+                    Sounds.shared.play("yip", volume: 0.15)
+                    setMode(.sit, dur: 2.5)
+                }
+            }
+
+        case .timerRest:
+            // climb onto the box and lie down on it until the timer stops
+            guard let p = focus, p.isRunning || p.turning else {
+                setMode(.shake, dur: 0.8)
+                break
+            }
+            let (spot, f) = restSpot(p)
+            if d.step == 0 {
+                if move(to: spot, speed: 200, dt: dt, arrive: 4) || d.t > 12 {
+                    d.step = 1
+                    d.t = 0
+                }
+            } else {
+                d.pos = spot            // rides along if the box is moved
+                d.vel = .zero
+                d.facing = f
+                if d.t > 3 && d.t.truncatingRemainder(dividingBy: 1.8) < dt {
+                    emit(.zed, at: d.pos + CGPoint(x: f * 26 * s, y: 30 * s), vel: CGPoint(x: f * 10, y: 22), life: 2.2, size: 10 * s, color: rgb(0.35, 0.4, 0.7))
+                }
+            }
+
+        case .timerFlee:
+            guard let p = focus, p.isRunning else { next(); break }
+            if d.step == 0 {
+                if move(to: d.target, speed: 460, dt: dt, arrive: 10) {
+                    d.step = 1
+                    d.t = 0
+                }
+            } else {
+                // cower, watching it
+                brake(dt)
+                let bx = p.frame.midX - screenFrame.minX
+                d.facing = bx > d.pos.x ? 1 : -1
+            }
+
+        case .timerCheer:
+            guard let p = focus else { next(); break }
+            let (spot, _) = pressSpot(p)
+            if move(to: spot, speed: 280, dt: dt, arrive: 8) || d.t > 8 {
+                faceMouse()
+                say(["time's up!", "you did it!", "all done! good human"].randomElement()!, 2.5)
+                Sounds.shared.play("woofwoof", volume: 0.3)
+                hearts(4)
+                d.panting = 3
+                setMode(.sit, dur: 3)
+            }
         }
     }
 
@@ -695,13 +865,19 @@ final class World {
     // MARK: gifts
 
     func startCarryingGift() {
-        let content = welcomePending ? GiftBox.welcome(name: cfg.name) : GiftBox.pick()
-        if welcomePending {
+        let eyes = eyesightFetching
+        eyesightFetching = false
+        let content = eyes ? GiftContent.note("20 seconds eyesight")
+                           : (welcomePending ? GiftBox.welcome(name: cfg.name) : GiftBox.pick())
+        if welcomePending && !eyes {
             welcomePending = false
             cfg.hasLaunched = true
         }
-        // the dog is facing the edge it ran to; the gift sits beyond its mouth
+        // the dog is facing the edge it ran to; the gift sits beyond its mouth. Stop dead first:
+        // leftover speed toward the edge would turn it round as it starts backing up, and swing
+        // the gift onto the screen for a moment.
         dog.facing = dog.giftSide
+        dog.vel = .zero
         let g = GiftPanel(content: content, name: cfg.name, biteLeft: dog.facing > 0)
         g.onClose = { [weak self] panel in
             guard let self = self else { return }
@@ -709,6 +885,7 @@ final class World {
             if self.dog.gift === panel { self.dog.gift = nil }
         }
         gifts.append(g)
+        if eyes { eyesightNote = g }
         dog.gift = g
         attachGift()
         g.show()
@@ -727,6 +904,180 @@ final class World {
         let size = g.frame.size
         let x = dog.facing > 0 ? m.x - 16 : m.x - size.width + 16
         g.setFrameOrigin(CGPoint(x: x, y: m.y - size.height + 24))
+    }
+
+    // MARK: eyesight reminders
+
+    /// Which 20-minute slot of the day it is (0 to 71).
+    func eyesightSlot() -> (slot: Int, onTheMark: Bool) {
+        let c = Calendar.current.dateComponents([.hour, .minute], from: Date())
+        let h = c.hour ?? 0, m = c.minute ?? 0
+        return (h * 3 + m / 20, m % 20 == 0)
+    }
+
+    func checkEyesight() {
+        guard cfg.eyesight else { return }
+        let now = eyesightSlot()
+        if now.onTheMark && now.slot != lastEyesightSlot {
+            lastEyesightSlot = now.slot
+            eyesightDue = true
+        }
+    }
+
+    func eyesightToggled() {
+        eyesightDue = false
+        lastEyesightSlot = eyesightSlot().slot     // the first one is at the next :00, :20 or :40
+    }
+
+    // MARK: focus timer
+
+    func toggleFocusTimer() {
+        if focusActive { putFocusAway() } else { focusWanted = true }
+    }
+
+    var focusActive: Bool { focus != nil || focusWanted }
+
+    func putFocusAway() {
+        focusWanted = false
+        dog.focusCarry = nil
+        if Mode.timerModes.contains(dog.mode) || dog.mode == .timerRest { setMode(.idle, dur: 1) }
+        focus?.dismiss()
+        focus = nil
+    }
+
+    /// Bottom right, just above the Dock.
+    func defaultFocusOrigin() -> CGPoint {
+        let v = NSScreen.screens.first?.visibleFrame ?? CGRect(origin: .zero, size: screenFrame.size)
+        let b = FocusTimerPanel.boxRect
+        return CGPoint(x: v.maxX - 24 - b.maxX, y: v.minY + 14 - b.minY)
+    }
+
+    /// Keeps the whole box (not the transparent margin) on the visible screen.
+    func clampFocusOrigin(_ o: CGPoint) -> CGPoint {
+        guard let v = NSScreen.screens.first?.visibleFrame else { return o }
+        let b = FocusTimerPanel.boxRect
+        return CGPoint(x: min(max(o.x, v.minX - b.minX), v.maxX - b.maxX),
+                       y: min(max(o.y, v.minY - b.minY), v.maxY - b.maxY))
+    }
+
+    /// Where the box goes: wherever the owner last put it.
+    func focusTargetOrigin() -> CGPoint { clampFocusOrigin(cfg.timerOrigin ?? defaultFocusOrigin()) }
+
+    /// Where the dog stands so its mouth is on the box's grip when the box is at `origin`.
+    func dogSpot(forFocusOrigin origin: CGPoint, facing f: CGFloat) -> CGPoint {
+        let g = origin + FocusTimerPanel.grip(facing: f)
+        return CGPoint(x: g.x - screenFrame.minX - f * 38 * s, y: g.y - screenFrame.minY - 27 * s)
+    }
+
+    /// Where the dog stands to press the hour button with its nose, and which way it faces.
+    func pressSpot(_ p: FocusTimerPanel) -> (CGPoint, CGFloat) {
+        let tip = p.buttonTip
+        let f: CGFloat = p.buttonOnLeft ? 1 : -1
+        return (CGPoint(x: tip.x - screenFrame.minX - f * (38 * s + 4), y: tip.y - screenFrame.minY - 27 * s), f)
+    }
+
+    /// Lying on the top of the box, facing the middle of the screen.
+    func restSpot(_ p: FocusTimerPanel) -> (CGPoint, CGFloat) {
+        let b = FocusTimerPanel.boxRect
+        let f: CGFloat = p.buttonOnLeft ? -1 : 1
+        let x = p.frame.minX + b.midX - screenFrame.minX + f * 3 * s
+        let y = p.frame.minY + b.maxY - screenFrame.minY - 3
+        return (CGPoint(x: x, y: y), f)
+    }
+
+    func attachFocus() {
+        guard let p = dog.focusCarry else { return }
+        p.setFrameOrigin(toGlobal(mouth) - FocusTimerPanel.grip(facing: dog.facing))
+    }
+
+    func startCarryingFocus() {
+        focusWanted = false
+        dog.facing = dog.giftSide
+        dog.vel = .zero           // see startCarryingGift
+        let p = FocusTimerPanel(origin: toGlobal(mouth) - FocusTimerPanel.grip(facing: dog.facing))
+        p.onClose = { [weak self] panel in
+            guard let self = self, self.focus === panel else { return }
+            self.focus = nil
+            if self.dog.focusCarry === panel { self.dog.focusCarry = nil }
+            if Mode.timerModes.contains(self.dog.mode) { self.setMode(.idle, dur: 1) }
+            if self.dog.mode == .timerRest { self.setMode(.shake, dur: 0.8) }
+        }
+        p.onGrab = { [weak self] panel in
+            if self?.dog.focusCarry === panel { self?.dog.focusCarry = nil }
+        }
+        p.onMoved = { [weak self] panel in
+            guard let self = self else { return }
+            let o = self.clampFocusOrigin(panel.frame.origin)
+            if o != panel.frame.origin {
+                panel.setFrame(CGRect(origin: o, size: panel.frame.size), display: true, animate: true)
+            }
+            self.cfg.timerOrigin = o
+        }
+        p.onStart = { [weak self] in
+            guard let self = self else { return }
+            if self.dog.mode != .held && !Mode.timerModes.contains(self.dog.mode) {
+                self.releaseCarried()
+                self.setMode(.timerRest)
+                self.say(["focus time!", "i'll keep it warm", "you got this"].randomElement()!, 2)
+            }
+        }
+        p.onFinish = { [weak self, weak p] in
+            guard let self = self, let p = p else { return }
+            self.mischiefChanged()      // no cursor theft the moment you finish
+            if self.cfg.timerStyle == .bomb {
+                self.explode(p)
+                return
+            }
+            let top = CGPoint(x: p.frame.minX + FocusTimerPanel.boxRect.midX - self.screenFrame.minX,
+                              y: p.frame.minY + FocusTimerPanel.boxRect.maxY - self.screenFrame.minY)
+            for _ in 0..<6 {
+                self.emit(.heart, at: top + CGPoint(x: rndf(-50, 50), y: rndf(-10, 10)), vel: CGPoint(x: rndf(-20, 20), y: rndf(40, 80)),
+                          life: 1.8, size: rndf(6, 9), color: rgb(0.96, 0.36, 0.52))
+            }
+            if self.dog.mode != .held {
+                self.releaseCarried()
+                self.setMode(.timerCheer)
+            }
+        }
+        focus = p
+        dog.focusCarry = p
+        attachFocus()
+        p.show()
+        setMode(.timerBring)
+        dog.target = dogSpot(forFocusOrigin: focusTargetOrigin(), facing: dog.facing)
+    }
+
+    /// The bomb timer going off: the box disappears in a fireball and leaves a scorch mark.
+    func explode(_ p: FocusTimerPanel) {
+        let b = FocusTimerPanel.boxRect
+        let c = CGPoint(x: p.frame.minX + b.midX - screenFrame.minX, y: p.frame.minY + b.midY - screenFrame.minY)
+        let floorY = p.frame.minY + b.minY - screenFrame.minY
+        p.dismiss()
+        Sounds.shared.play("boom", volume: 0.8)
+        emit(.flash, at: c, vel: .zero, life: 0.4, size: 130, color: rgb(1, 0.96, 0.75))
+        let fire = [rgb(1, 0.92, 0.35), rgb(1, 0.62, 0.12), rgb(0.95, 0.30, 0.08), rgb(0.75, 0.12, 0.05)]
+        for _ in 0..<45 {
+            let a = rndf(0, 2 * .pi)
+            let v = rndf(50, 280)
+            emit(.fire, at: c + CGPoint(x: rndf(-25, 25), y: rndf(-35, 35)), vel: CGPoint(x: cos(a) * v, y: sin(a) * v + 40),
+                 life: rnd(0.45, 1.0), size: rndf(14, 30), color: fire.randomElement()!)
+        }
+        for _ in 0..<30 {
+            emit(.smoke, at: c + CGPoint(x: rndf(-50, 50), y: rndf(-40, 50)), vel: CGPoint(x: rndf(-45, 45), y: rndf(25, 90)),
+                 life: rnd(1.6, 3.2), size: rndf(14, 28), color: rgb(0.22, 0.21, 0.21, 0.5))
+        }
+        let bits = [rgb(0.80, 0.18, 0.13), rgb(0.94, 0.93, 0.89), rgb(0.13, 0.13, 0.14), rgb(0.98, 0.82, 0.15),
+                    rgb(0.2, 0.45, 0.95), rgb(0.15, 0.65, 0.3), rgb(0.94, 0.93, 0.89)]
+        for _ in 0..<36 {
+            emit(.dirt, at: c + CGPoint(x: rndf(-20, 20), y: rndf(-20, 20)), vel: CGPoint(x: rndf(-450, 450), y: rndf(150, 700)),
+                 life: rnd(1.4, 2.4), size: rndf(3, 7), color: bits.randomElement()!, floor: floorY + rndf(-30, 10))
+        }
+        decals.append(Decal(kind: .scorch, pos: CGPoint(x: c.x, y: floorY + 20), facing: 1, life: 25, maxLife: 25, scale: 1))
+        if dog.mode != .held {
+            releaseCarried()
+            setMode(.zoomies)
+            say(["KABOOM!", "BOOM! you did it!", "!!!"].randomElement()!, 2.2)
+        }
     }
 
     func cleanUpGifts() {
@@ -784,6 +1135,10 @@ final class World {
             case "size": if w.count > 1, let z = DogSize(rawValue: w[1]) { cfg.size = z }
             case "say": say(w.dropFirst().joined(separator: " "))
             case "freeze": setMode(.sit, dur: 1e9)
+            case "focus": toggleFocusTimer()
+            case "eyesight": eyesightDue = true
+            case "focusset": focus?.start(seconds: Double(num(1)))
+            case "timerstyle": if w.count > 1, let t = TimerStyle(rawValue: w[1]) { cfg.timerStyle = t; focus?.redraw() }
             default:
                 if let m = Mode.allCases.first(where: { "\($0)" == cmd }) { setMode(m, dur: w.count > 1 ? Double(w[1]) ?? 4 : 4) }
             }
@@ -806,7 +1161,7 @@ final class World {
         let speedLocal = d.vel.length / s
         var targetLen: CGFloat = 34 + min(52, speedLocal * 0.16)
         if d.mode == .held { targetLen = 74 }
-        if d.mode == .nap { targetLen = 32 }
+        if d.mode == .nap || (d.mode == .timerRest && d.step == 1) { targetLen = 32 }
         let acc = (targetLen - d.length) * 70 - d.lengthVel * 9
         d.lengthVel += acc * CGFloat(dt)
         d.length = max(24, d.length + d.lengthVel * CGFloat(dt))
@@ -830,7 +1185,9 @@ final class World {
         var wagAmt: CGFloat = 0.22, wagSpd: CGFloat = 7
         switch d.mode {
         case .nap: wagAmt = 0.03; wagSpd = 2
-        case .bellyUp, .eat, .ballReturn, .come, .beg, .zoomies, .enter, .giftBring, .ballChase:
+        case .timerFlee: wagAmt = 0.04; wagSpd = 3
+        case .timerRest where d.step == 1: wagAmt = 0.08; wagSpd = 3
+        case .bellyUp, .eat, .ballReturn, .come, .beg, .zoomies, .enter, .giftBring, .ballChase, .timerBring, .timerCheer:
             wagAmt = 0.5; wagSpd = 20
         case .sit: wagAmt = 0.35; wagSpd = 12
         case .held: wagAmt = 0.4; wagSpd = 16
@@ -845,6 +1202,7 @@ final class World {
         if speedLocal > 30 { earTarget += sin(d.phase) * 0.1 }
         if d.mode == .held { earTarget = -0.4 + sin(CGFloat(clock) * 3) * 0.2 }
         if d.mode == .shake { earTarget = sin(CGFloat(d.t) * 40) * 0.8 }
+        if d.mode == .timerFlee { earTarget = -0.9 }        // ears flat back
         d.ear += (earTarget - d.ear) * CGFloat(min(1, dt * 10))
     }
 
@@ -894,6 +1252,12 @@ final class World {
                 particles[i].vel.y -= 900 * fdt
             case .heart:
                 particles[i].vel.x += sin(CGFloat(particles[i].life) * 6) * 20 * fdt
+            case .fire:
+                particles[i].vel = particles[i].vel * CGFloat(pow(0.04, dt))
+                particles[i].vel.y += 30 * fdt
+            case .smoke:
+                particles[i].vel.x *= CGFloat(pow(0.3, dt))
+                particles[i].vel.y += 8 * fdt
             default:
                 break
             }
@@ -911,7 +1275,12 @@ final class World {
     }
 
     func decalRect(_ d: Decal) -> CGRect {
-        let r: CGFloat = d.kind == .hole ? 30 * d.scale : 10 * d.scale
+        let r: CGFloat
+        switch d.kind {
+        case .hole: r = 30 * d.scale
+        case .paw: r = 10 * d.scale
+        case .scorch: r = 95 * d.scale
+        }
         return CGRect(x: d.pos.x - r, y: d.pos.y - r, width: r * 2, height: r * 2)
     }
 
@@ -1042,7 +1411,10 @@ final class World {
         for t in treats { rects.append(CGRect(x: t.pos.x - 14 * s, y: t.pos.y - 14 * s, width: 28 * s, height: 28 * s)) }
         if !particles.isEmpty {
             var u = CGRect.null
-            for p in particles { u = u.union(CGRect(x: p.pos.x - p.size - 4, y: p.pos.y - p.size - 4, width: p.size * 2 + 8, height: p.size * 2 + 8)) }
+            for p in particles {
+                let r = p.size * 3 + 4      // smoke and flashes grow to about three times their size
+                u = u.union(CGRect(x: p.pos.x - r, y: p.pos.y - r, width: r * 2, height: r * 2))
+            }
             rects.append(u)
         }
         if let b = bubble { rects.append(bubbleRect(b).insetBy(dx: -4, dy: -12)) }
@@ -1104,6 +1476,23 @@ final class World {
             f.eyes = .big
         case .stealDrag:
             f.eyes = .happy
+        case .timerPress:
+            if d.step >= 2 { f.headTilt = -0.1 }
+        case .timerFlee:
+            if d.step == 1 {
+                f.pose = .lie
+                f.eyes = .big
+                f.headTilt = -0.12
+                f.wobble = sin(CGFloat(clock) * 55) * 0.7      // trembling
+                f.stride = 0
+            }
+        case .timerRest:
+            if d.step == 1 {
+                f.pose = .lie
+                f.stride = 0
+                f.breathe = sin(CGFloat(clock) * 2.2) * 0.8
+                if d.t > 3 { f.eyes = .closed }
+            }
         default:
             break
         }
@@ -1151,7 +1540,7 @@ final class World {
     }
 
     func drawDecal(_ d: Decal, _ ctx: CGContext) {
-        let a = CGFloat(min(1, d.life / (d.kind == .hole ? 5 : d.maxLife)))
+        let a = CGFloat(min(1, d.life / (d.kind == .paw ? d.maxLife : 5)))
         switch d.kind {
         case .paw:
             ctx.saveGState()
@@ -1169,6 +1558,17 @@ final class World {
             ctx.setFillColor(rgb(0.42, 0.28, 0.14, 0.9 * a))
             for (dx, dy) in [(-15, 4), (13, 3), (17, -3), (-19, -2), (4, 6)] as [(CGFloat, CGFloat)] {
                 ctx.fillEllipse(in: CGRect(x: c.x + dx * k - 2 * k, y: c.y + dy * k - 1.5 * k, width: 4 * k, height: 3 * k))
+            }
+        case .scorch:
+            let c = d.pos
+            ctx.setFillColor(rgb(0.10, 0.08, 0.06, 0.22 * a))
+            ctx.fillEllipse(in: CGRect(x: c.x - 90, y: c.y - 34, width: 180, height: 68))
+            ctx.setFillColor(rgb(0.08, 0.06, 0.05, 0.4 * a))
+            ctx.fillEllipse(in: CGRect(x: c.x - 58, y: c.y - 22, width: 116, height: 44))
+            ctx.setFillColor(rgb(0.05, 0.04, 0.03, 0.6 * a))
+            ctx.fillEllipse(in: CGRect(x: c.x - 30, y: c.y - 12, width: 60, height: 24))
+            for (dx, dy, r) in [(-70, 10, 5), (64, -8, 6), (40, 22, 4), (-48, -20, 4), (82, 14, 3)] as [(CGFloat, CGFloat, CGFloat)] {
+                ctx.fillEllipse(in: CGRect(x: c.x + dx - r, y: c.y + dy - r * 0.6, width: r * 2, height: r * 1.2))
             }
         }
     }
@@ -1197,6 +1597,20 @@ final class World {
                 .foregroundColor: NSColor(cgColor: c) ?? .systemIndigo,
             ]
             NSAttributedString(string: "z", attributes: attrs).draw(at: p.pos)
+        case .fire:
+            let k = CGFloat(1 - p.life / p.maxLife)
+            let r = p.size * (0.6 + k * 1.6)
+            ctx.setFillColor(c)
+            ctx.fillEllipse(in: CGRect(x: p.pos.x - r, y: p.pos.y - r, width: r * 2, height: r * 2))
+        case .smoke:
+            let r = p.size * (1 + CGFloat(1 - p.life / p.maxLife) * 2)
+            ctx.setFillColor(c)
+            ctx.fillEllipse(in: CGRect(x: p.pos.x - r, y: p.pos.y - r, width: r * 2, height: r * 2))
+        case .flash:
+            let k = CGFloat(1 - p.life / p.maxLife)
+            let r = p.size * (0.4 + k * 1.3)
+            ctx.setFillColor(p.color.copy(alpha: 0.9 * (1 - k) * (1 - k)) ?? p.color)
+            ctx.fillEllipse(in: CGRect(x: p.pos.x - r, y: p.pos.y - r, width: r * 2, height: r * 2))
         case .dust, .sniff:
             let r = p.size * (1 + CGFloat(1 - p.life / p.maxLife))
             ctx.setFillColor(c)

@@ -31,6 +31,11 @@ final class Sounds {
         case "whine": return whine()
         case "crunch": return crunch()
         case "squeak": return squeak()
+        case "tick": return tick()
+        case "click": return thunk(0.55) + silence(0.07) + thunk(0.35)
+        case "ding": return ding()
+        case "beep": return beep()
+        case "boom": return boom()
         default: return silence(0.05)
         }
     }
@@ -108,6 +113,83 @@ final class Sounds {
             phase += 2 * Double.pi * f / rate
             let env = min(1, t / 0.01) * (1 - x)
             out[i] = Float((sin(phase) + 0.3 * sin(3 * phase)) * env * 0.2)
+        }
+        return out
+    }
+
+    /// A tiny dry click, for the knob's minute detents.
+    private func tick() -> [Float] {
+        let n = Int(rate * 0.012)
+        var out = [Float](repeating: 0, count: n)
+        var prev = 0.0
+        for i in 0..<n {
+            let x = Double(i) / Double(n)
+            let r = Double.random(in: -1...1)
+            out[i] = Float((r - prev) * exp(-x * 6) * 0.35)
+            prev = r
+        }
+        return out
+    }
+
+    /// A plasticky button press: a knock with a little low body.
+    private func thunk(_ amp: Double) -> [Float] {
+        let dur = 0.03
+        let n = Int(rate * dur)
+        var out = [Float](repeating: 0, count: n)
+        var low = 0.0
+        for i in 0..<n {
+            let t = Double(i) / rate
+            let x = t / dur
+            low += (Double.random(in: -1...1) - low) * 0.6
+            let body = sin(2 * Double.pi * 190 * t)
+            out[i] = Float((low * 0.6 + body * 0.5) * exp(-x * 5) * amp)
+        }
+        return out
+    }
+
+    /// A small bell, for when the timer runs out.
+    private func ding() -> [Float] {
+        let dur = 1.1
+        let f0 = 1318.5
+        let n = Int(rate * dur)
+        var out = [Float](repeating: 0, count: n)
+        for i in 0..<n {
+            let t = Double(i) / rate
+            let w = 2 * Double.pi * f0 * t
+            let v = sin(w) + 0.45 * sin(w * 2.76) * exp(-t * 6) + 0.2 * sin(w * 5.4) * exp(-t * 10)
+            let env = min(1, t / 0.002) * exp(-t * 3.2)
+            out[i] = Float(v * env * 0.25)
+        }
+        return out
+    }
+
+    /// The bomb timer's countdown beep.
+    private func beep() -> [Float] {
+        let dur = 0.09
+        let n = Int(rate * dur)
+        var out = [Float](repeating: 0, count: n)
+        for i in 0..<n {
+            let t = Double(i) / rate
+            let env = min(1, t / 0.004) * min(1, (dur - t) / 0.01)
+            out[i] = Float(sin(2 * Double.pi * 2400 * t) * env * 0.3)
+        }
+        return out
+    }
+
+    /// A cartoon explosion: a crack of noise that darkens as it fades, over a low thump.
+    private func boom() -> [Float] {
+        let dur = 1.6
+        let n = Int(rate * dur)
+        var out = [Float](repeating: 0, count: n)
+        var low = 0.0
+        var phase = 0.0
+        for i in 0..<n {
+            let t = Double(i) / rate
+            let coef = 0.5 * exp(-t * 3) + 0.02
+            low += (Double.random(in: -1...1) - low) * coef
+            phase += 2 * Double.pi * (60 * exp(-t * 2) + 30) / rate
+            let env = min(1, t / 0.004) * exp(-t * 2.2)
+            out[i] = Float((low * 1.6 + sin(phase) * 0.8) * env * 0.6)
         }
         return out
     }

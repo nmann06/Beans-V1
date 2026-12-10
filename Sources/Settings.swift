@@ -47,6 +47,17 @@ enum Mischief: String, CaseIterable {
     }
 }
 
+enum TimerStyle: String, CaseIterable {
+    case cute, bomb
+
+    var title: String {
+        switch self {
+        case .cute: return "Cute"
+        case .bomb: return "Bomb (goes off at the end)"
+        }
+    }
+}
+
 enum DogSize: String, CaseIterable {
     case small, medium, large
 
@@ -76,6 +87,21 @@ final class Settings {
     var gifts: Bool { didSet { d.set(gifts, forKey: "gifts") } }
     var stealCursor: Bool { didSet { d.set(stealCursor, forKey: "stealCursor") } }
     var hasLaunched: Bool { didSet { d.set(hasLaunched, forKey: "hasLaunched") } }
+    var timerStyle: TimerStyle { didSet { d.set(timerStyle.rawValue, forKey: "timerStyle") } }
+    /// Every 20 minutes on the clock, a note: look at something far away for 20 seconds.
+    var eyesight: Bool { didSet { d.set(eyesight, forKey: "eyesight") } }
+    /// Where the owner last put the focus timer (window origin, screen coordinates).
+    var timerOrigin: CGPoint? {
+        didSet {
+            if let o = timerOrigin {
+                d.set(Double(o.x), forKey: "timerX")
+                d.set(Double(o.y), forKey: "timerY")
+            } else {
+                d.removeObject(forKey: "timerX")
+                d.removeObject(forKey: "timerY")
+            }
+        }
+    }
 
     private init() {
         name = d.string(forKey: "name") ?? "Beans"
@@ -88,5 +114,12 @@ final class Settings {
         gifts = d.object(forKey: "gifts") as? Bool ?? true
         stealCursor = d.object(forKey: "stealCursor") as? Bool ?? true
         hasLaunched = d.bool(forKey: "hasLaunched")
+        timerStyle = TimerStyle(rawValue: d.string(forKey: "timerStyle") ?? "") ?? .cute
+        eyesight = d.bool(forKey: "eyesight")
+        if let x = d.object(forKey: "timerX") as? Double, let y = d.object(forKey: "timerY") as? Double {
+            timerOrigin = CGPoint(x: x, y: y)
+        } else {
+            timerOrigin = nil
+        }
     }
 }

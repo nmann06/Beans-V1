@@ -20,6 +20,19 @@ brings you chewed-up notes and every so often runs off with your cursor and buri
 - **Pick it up:** drag it. Let go and it shakes itself off.
 - **Fetch:** menu > Play Fetch. Drag the ball and flick it. It brings it back to your cursor.
 - **Treats:** menu > Give a Treat. A treat drops from the menu bar and it runs over to eat it.
+- **Focus timer:** menu > Focus Timer. It drags a little timer box in, to wherever you last
+  left it (bottom right, above the Dock, the first time). Turn the knob clockwise to set it:
+  one full turn is an hour, and you can keep turning for more (up to 9:59). Let go and it
+  starts; the knob slowly turns back to zero. On timers over an hour, it comes over and
+  presses the button on the side of the box with its nose each time the hour goes down.
+  Grab the knob to pause or change it, drag the box anywhere, close it with the ×.
+  While it runs, it lies down on top of the box (and rides along if you move it), and it
+  won't steal your cursor or bring notes.
+  **Timer Style** in the menu picks **Cute** (a peach box with floppy ears and a paw-print
+  knob) or **Bomb** (a stick of dynamite on a breadboard that beeps through the last ten
+  seconds and then explodes).
+- **Eyesight reminders:** menu > Eyesight Reminders. Every 20 minutes on the clock it brings
+  you a note saying "20 seconds eyesight": look at something far away for 20 seconds.
 - **Outfits:** hot dog bun, holiday sweater, raincoat, party hat, bandana.
 - **Coats:** dapple, red, black & tan. **Sizes:** small, medium, large.
 
@@ -66,6 +79,7 @@ drawing and sounds are generated in code.
 | `Sources/World.swift` | the overlay window, behaviour, physics, mouse handling |
 | `Sources/DogArt.swift` | drawing the dog, outfits, icons |
 | `Sources/Gifts.swift` | the notes and polaroids it brings |
+| `Sources/FocusTimer.swift` | the focus timer box |
 | `Sources/Sound.swift` | synthesised barks, whines, crunches |
 | `Sources/Settings.swift` | preferences |
 

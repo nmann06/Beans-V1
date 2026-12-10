@@ -307,7 +307,8 @@ enum DogArt {
         ctx.fillPath()
     }
 
-    private static func bunFront(_ L: CGFloat, _ ctx: CGContext) {
+    /// `mustard` is off when the dog is belly-up: the mustard is on its back, underneath.
+    private static func bunFront(_ L: CGFloat, _ ctx: CGContext, mustard: Bool = true) {
         let r = CGRect(x: -L - 16, y: 2, width: L + 34, height: 12)
         let path = CGPath(roundedRect: r, cornerWidth: 5.9, cornerHeight: 5.9, transform: nil)
         ctx.setFillColor(rgb(0.93, 0.68, 0.38))
@@ -319,6 +320,7 @@ enum DogArt {
         ctx.strokePath()
         ctx.setFillColor(rgb(1, 0.86, 0.6, 0.7))
         ctx.fillEllipse(in: CGRect(x: -L - 8, y: 9, width: L + 16, height: 3))
+        guard mustard else { return }
         // mustard
         ctx.setStrokeColor(rgb(0.98, 0.80, 0.10))
         ctx.setLineWidth(2.4)
@@ -570,7 +572,7 @@ enum DogArt {
             ctx.fillEllipse(in: CGRect(x: -L - 6, y: 12, width: L + 18, height: 14))
             ctx.restoreGState()
         }
-        if o == .bun { bunFront(L, ctx) }
+        if o == .bun { bunFront(L, ctx, mustard: false) }
         // head tipped back, tongue out
         ctx.saveGState()
         ctx.translateBy(x: -2, y: -13)
